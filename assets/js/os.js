@@ -10,7 +10,8 @@
   const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const icon = (id, cls = "ic") => `<svg class="${cls}"><use href="#i-${id}"/></svg>`;
   const chips = (arr, ac = false) => `<div class="chips">${arr.map((t) => `<span class="chip${ac ? " ac" : ""}">${esc(t)}</span>`).join("")}</div>`;
-  const isMobile = () => matchMedia("(max-width: 820px)").matches;
+  const MOBILE_Q = "(max-width: 820px), (max-height: 520px)";
+  const isMobile = () => matchMedia(MOBILE_Q).matches;
   const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
   const store = {
     get(k) { try { return sessionStorage.getItem(k); } catch { return null; } },
@@ -247,8 +248,98 @@
   /* --------------------------------------------------------------- LOGIN */
   function fmtTime(d = new Date()) { return d.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" }); }
 
+  /* starfield — slow, organic depth drift; warps on sign-in */
+  function startGravity() {
+    const c = $("#gravity");
+    if (!c) return { collapse() {}, stop() {} };
+    const ctx = c.getContext("2d");
+    let w = 0, h = 0, dpr = 1, S = [], running = true;
+    let speed = 0.00022, target = 0.00022, warp = false;
+    const cam = { x: 0, y: 0, tx: 0, ty: 0 };
+    const TINTS = ["236,238,243", "236,238,243", "236,238,243", "200,194,255", "170,240,225"];
+    const rnd = (a, b) => a + Math.random() * (b - a);
+
+    const spawn = (st = {}, far = false) => {
+      st.x = rnd(-1, 1); st.y = rnd(-1, 1);
+      st.z = far ? rnd(0.85, 1) : rnd(0.08, 1);
+      st.dx = rnd(-1, 1) * 0.00006; st.dy = rnd(-1, 1) * 0.00006;  // own drift, no shared pattern
+      st.sp = rnd(0.5, 1.5);                                       // individual depth speed
+      st.tw = rnd(0.4, 2.2); st.ph = rnd(0, Math.PI * 2);           // twinkle
+      st.c = TINTS[(Math.random() * TINTS.length) | 0];
+      st.r = rnd(0.35, 1.1);
+      st.px = null; st.py = null;
+      return st;
+    };
+    const resize = () => {
+      dpr = Math.min(devicePixelRatio || 1, 2);
+      w = c.clientWidth; h = c.clientHeight;
+      c.width = w * dpr; c.height = h * dpr;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      const n = Math.round(Math.min(900, Math.max(220, (w * h) / 1700)));
+      S = Array.from({ length: n }, () => spawn());
+    };
+    resize();
+    addEventListener("resize", resize);
+    login.addEventListener("pointermove", (e) => {
+      cam.tx = (e.clientX / w - 0.5) * 2;
+      cam.ty = (e.clientY / h - 0.5) * 2;
+    });
+
+    let last = performance.now();
+    const frame = (now) => {
+      if (!running) return;
+      const dt = Math.min((now - last) / 16.67, 3);
+      last = now;
+      speed += (target - speed) * (warp ? 0.06 : 0.02);
+      cam.x += (cam.tx - cam.x) * 0.02;
+      cam.y += (cam.ty - cam.y) * 0.02;
+      ctx.clearRect(0, 0, w, h);
+      const f = Math.max(w, h) * 0.5;
+      const cx = w / 2, cy = h / 2;
+
+      for (const st of S) {
+        st.z -= speed * st.sp * dt;
+        st.x += st.dx * dt; st.y += st.dy * dt;
+        if (st.z <= 0.02) { spawn(st, true); continue; }
+        // parallax: nearer stars shift more with the pointer
+        const sx = cx + (st.x / st.z) * f - cam.x * 18 * (1 - st.z);
+        const sy = cy + (st.y / st.z) * f - cam.y * 18 * (1 - st.z);
+        if (sx < -50 || sx > w + 50 || sy < -50 || sy > h + 50) { spawn(st, true); continue; }
+
+        const depth = 1 - st.z;
+        const tw = 0.65 + 0.35 * Math.sin(now * 0.001 * st.tw + st.ph);
+        const fade = Math.min(1, (1 - st.z) * 4);  // fade in from far away
+        const alpha = Math.min(1, (0.22 + depth * 0.78) * tw * fade);
+        const size = st.r * (0.4 + depth * 1.6);
+
+        if (warp && st.px !== null) {
+          ctx.strokeStyle = `rgba(${st.c},${alpha})`;
+          ctx.lineWidth = size;
+          ctx.beginPath(); ctx.moveTo(st.px, st.py); ctx.lineTo(sx, sy); ctx.stroke();
+        } else {
+          ctx.fillStyle = `rgba(${st.c},${alpha})`;
+          ctx.beginPath(); ctx.arc(sx, sy, size, 0, Math.PI * 2); ctx.fill();
+          if (size > 1.3) { // soft halo on the closest stars
+            ctx.fillStyle = `rgba(${st.c},${alpha * 0.12})`;
+            ctx.beginPath(); ctx.arc(sx, sy, size * 3.2, 0, Math.PI * 2); ctx.fill();
+          }
+        }
+        st.px = sx; st.py = sy;
+      }
+      requestAnimationFrame(frame);
+    };
+    if (reduced) { frame(performance.now()); running = false; }
+    else requestAnimationFrame(frame);
+
+    return {
+      collapse() { warp = true; target = 0.028; },
+      stop() { running = false; removeEventListener("resize", resize); }
+    };
+  }
+
   function showLogin() {
     login.hidden = false;
+    const gravity = startGravity();
     const tick = () => {
       if (login.hidden) return;
       $("#login-time").textContent = fmtTime();
@@ -264,11 +355,12 @@
       if (going) return;
       going = true;
       btn.classList.add("loading");
+      gravity.collapse();
       $(".login-label", btn).textContent = "Autenticando…";
       setTimeout(() => {
         $(".login-label", btn).textContent = "Acesso liberado";
         login.classList.add("fade-out");
-        setTimeout(() => { login.hidden = true; showDesktop(); }, 550);
+        setTimeout(() => { login.hidden = true; gravity.stop(); showDesktop(); }, 550);
       }, 750);
     };
     btn.onclick = go;
@@ -297,8 +389,11 @@
 
     document.addEventListener("click", (e) => {
       const t = e.target.closest("[data-open]");
-      if (t) { e.preventDefault(); openApp(t.dataset.open); }
+      if (t) { e.preventDefault(); openApp(t.dataset.open, { fromDock: t.hasAttribute("data-dock") }); }
     });
+
+    let rt;
+    addEventListener("resize", () => { clearTimeout(rt); rt = setTimeout(fitWindows, 80); });
 
     startClock();
     startWidgets();
@@ -411,8 +506,8 @@
     closePalette();
     let win = wins.get(id);
     if (win) {
-      win.hidden = false;
-      win.classList.remove("minimizing");
+      if (win.hidden) restoreWin(win);
+      else if (opts.fromDock && win.classList.contains("focused")) return minimizeWin(id);
       focusWin(win);
       if (opts.project && id === "projects") renderProjects($(".win-body", win), opts.project);
       return win;
@@ -434,14 +529,15 @@
       <div class="win-body"></div>`;
 
     const area = $("#windows");
-    const W = Math.min(app.w || 780, area.clientWidth - 40);
-    const H = Math.min(app.h || 560, area.clientHeight - 110);
+    const k = winScale();
+    const W = Math.min((app.w || 780) * k, area.clientWidth - 24);
+    const H = Math.min((app.h || 560) * k, area.clientHeight - 96);
     win.style.width = W + "px";
     win.style.height = H + "px";
-    const baseX = Math.max(20, (area.clientWidth - W) / 2 - 60);
-    const baseY = Math.max(12, (area.clientHeight - H) / 2 - 40);
-    win.style.left = baseX + (cascade % 5) * 28 + "px";
-    win.style.top = baseY + (cascade % 5) * 24 + "px";
+    const baseX = Math.max(12, (area.clientWidth - W) / 2 - 60);
+    const baseY = Math.max(8, (area.clientHeight - H - 76) / 2 - 20);
+    win.style.left = Math.min(baseX + (cascade % 5) * 28, Math.max(12, area.clientWidth - W - 12)) + "px";
+    win.style.top = Math.min(baseY + (cascade % 5) * 24, Math.max(8, area.clientHeight - H - 84)) + "px";
     cascade++;
     area.appendChild(win);
     wins.set(id, win);
@@ -457,6 +553,9 @@
     $(".win-bar", win).ondblclick = (e) => { if (!e.target.closest(".win-ctrl") && !isMobile()) win.classList.toggle("max"); };
     win.addEventListener("pointerdown", () => focusWin(win));
     makeDraggable(win);
+    win.addEventListener("animationend", function done(e) {
+      if (e.animationName === "winIn") { win.style.animation = "none"; win.removeEventListener("animationend", done); }
+    });
     focusWin(win);
     syncDock();
     return win;
@@ -468,7 +567,7 @@
     win.style.zIndex = ++z;
     const id = win.dataset.app;
     $("#tb-active").textContent = APPS[id].title;
-    history.replaceState(null, "", "#" + id);
+    try { history.replaceState(null, "", "#" + id); } catch { /* sandboxed */ }
     if (id === "terminal") setTimeout(() => $("input", win)?.focus({ preventScroll: true }), 30);
   }
 
@@ -479,7 +578,7 @@
   function afterHide() {
     const next = topVisible();
     if (next) focusWin(next);
-    else { $("#tb-active").textContent = "Desktop"; history.replaceState(null, "", location.pathname + location.search); }
+    else { $("#tb-active").textContent = "Desktop"; try { history.replaceState(null, "", location.pathname + location.search); } catch { /* sandboxed */ } }
     syncDock();
   }
 
@@ -491,11 +590,60 @@
     setTimeout(() => { win.remove(); afterHide(); }, reduced ? 0 : 180);
   }
 
+  /* transform that sends a window into its dock icon (and back) */
+  function dockTransform(win) {
+    const btn = $(`.dock-btn[data-dock="${win.dataset.app}"]`);
+    const wr = win.getBoundingClientRect();
+    if (!btn || !wr.width) return "scale(.5)";
+    const br = btn.getBoundingClientRect();
+    const dx = br.left + br.width / 2 - (wr.left + wr.width / 2);
+    const dy = br.top + br.height / 2 - (wr.top + wr.height / 2);
+    const s = Math.max(br.width / wr.width, 0.04);
+    return `translate(${dx}px, ${dy}px) scale(${s}, ${Math.max(br.height / wr.height, 0.04)})`;
+  }
+  function winScale() { return innerWidth >= 2200 && innerHeight >= 1200 ? 1.35 : innerWidth >= 1700 && innerHeight >= 950 ? 1.15 : 1; }
+  const MIN_EASE = "cubic-bezier(.4, 0, .2, 1)";
+
   function minimizeWin(id) {
     const win = wins.get(id);
-    if (!win) return;
-    win.classList.add("minimizing");
-    setTimeout(() => { win.hidden = true; win.classList.remove("minimizing"); afterHide(); }, reduced ? 0 : 280);
+    if (!win || win.hidden || win.dataset.anim) return;
+    win.dataset.anim = "1";
+    win.classList.remove("focused");
+    const finish = () => { win.hidden = true; delete win.dataset.anim; afterHide(); };
+    if (reduced || !win.animate) return finish();
+    win.animate(
+      [{ transform: "none", opacity: 1, filter: "blur(0)" }, { transform: dockTransform(win), opacity: 0, filter: "blur(2px)" }],
+      { duration: 420, easing: MIN_EASE }
+    ).onfinish = finish;
+    win.style.pointerEvents = "none";
+    setTimeout(() => (win.style.pointerEvents = ""), 430);
+  }
+
+  function restoreWin(win) {
+    win.hidden = false;
+    win.style.animation = "none";
+    if (reduced || !win.animate) return;
+    win.dataset.anim = "1";
+    win.animate(
+      [{ transform: dockTransform(win), opacity: 0, filter: "blur(2px)" }, { transform: "none", opacity: 1, filter: "blur(0)" }],
+      { duration: 420, easing: MIN_EASE }
+    ).onfinish = () => delete win.dataset.anim;
+  }
+
+  /* keep windows inside the viewport on resize / rotation */
+  function fitWindows() {
+    const area = $("#windows");
+    if (!area || isMobile()) return;
+    const aw = area.clientWidth, ah = area.clientHeight;
+    for (const win of wins.values()) {
+      const app = APPS[win.dataset.app];
+      const k = winScale();
+      const w = Math.min((app.w || 780) * k, aw - 24), h = Math.min((app.h || 560) * k, ah - 96);
+      if (win.offsetWidth > aw - 24 || parseFloat(win.style.width) < w) win.style.width = w + "px";
+      if (win.offsetHeight > ah - 96 || parseFloat(win.style.height) < h) win.style.height = h + "px";
+      win.style.left = Math.min(Math.max(win.offsetLeft, 8), Math.max(8, aw - win.offsetWidth - 8)) + "px";
+      win.style.top = Math.min(Math.max(win.offsetTop, 8), Math.max(8, ah - win.offsetHeight - 84)) + "px";
+    }
   }
 
   function syncDock() {
