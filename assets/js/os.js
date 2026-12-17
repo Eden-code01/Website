@@ -567,7 +567,7 @@
     win.style.zIndex = ++z;
     const id = win.dataset.app;
     $("#tb-active").textContent = APPS[id].title;
-    history.replaceState(null, "", "#" + id);
+    try { history.replaceState(null, "", "#" + id); } catch { /* sandboxed */ }
     if (id === "terminal") setTimeout(() => $("input", win)?.focus({ preventScroll: true }), 30);
   }
 
@@ -578,7 +578,7 @@
   function afterHide() {
     const next = topVisible();
     if (next) focusWin(next);
-    else { $("#tb-active").textContent = "Desktop"; history.replaceState(null, "", location.pathname + location.search); }
+    else { $("#tb-active").textContent = "Desktop"; try { history.replaceState(null, "", location.pathname + location.search); } catch { /* sandboxed */ } }
     syncDock();
   }
 
